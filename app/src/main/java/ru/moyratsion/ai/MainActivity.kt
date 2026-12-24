@@ -29,7 +29,7 @@ data class FoodEntry(
 
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
-    private val prefs by lazy { getSharedPreferences("moy_ratsion", MODE_PRIVATE) }
+    private val prefs: android.content.SharedPreferences by lazy { getSharedPreferences("moy_ratsion", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
