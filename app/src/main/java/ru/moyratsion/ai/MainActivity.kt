@@ -2,6 +2,11 @@ package ru.moyratsion.ai
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -29,6 +35,44 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
+                val aiController = remember { LocalAiController(applicationContext) }
+                val aiState by aiController.state.collectAsState()
+                var aiPrompt by remember { mutableStateOf("") }
+                var selectedPhotoName by remember { mutableStateOf("") }
+                var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+                fun analyzePhotoFile(photoFile: File) {
+                    if (photoFile.exists() && photoFile.length() > 0) {
+                        selectedPhotoName = photoFile.name
+                        aiController.sendImage(photoFile.absolutePath, aiPrompt)
+                        aiPrompt = ""
+                    } else {
+                        selectedPhotoName = "Не удалось получить фотографию"
+                    }
+                }
+                val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+                    val captured = pendingCameraFile
+                    pendingCameraFile = null
+                    if (success && captured != null) analyzePhotoFile(captured)
+                    else if (!success) selectedPhotoName = "Съёмка отменена"
+                }
+                val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+                    if (uri != null) {
+                        try {
+                            val extension = when (contentResolver.getType(uri)) {
+                                "image/png" -> "png"
+                                "image/webp" -> "webp"
+                                "image/heic", "image/heif" -> "heic"
+                                else -> "jpg"
+                            }
+                            val photoFile = File(cacheDir, "food_photo_${System.currentTimeMillis()}.$extension")
+                            contentResolver.openInputStream(uri)?.use { input -> photoFile.outputStream().use { output -> input.copyTo(output) } }
+                            analyzePhotoFile(photoFile)
+                        } catch (e: Exception) {
+                            selectedPhotoName = "Ошибка фото: ${e.localizedMessage ?: "неизвестная ошибка"}"
+                        }
+                    }
+                }
+                DisposableEffect(aiController) { onDispose { aiController.close() } }
                 var entries by remember { mutableStateOf(loadEntries()) }
                 var goal by remember { mutableStateOf(prefs.getString("goal", "1650") ?: "1650") }
                 var age by remember { mutableStateOf(prefs.getString("age", "42") ?: "42") }
@@ -61,6 +105,53 @@ class MainActivity : ComponentActivity() {
                         item {
                             Text("Мой рацион AI", style = MaterialTheme.typography.headlineMedium)
                             Text("Офлайн-дневник питания • данные хранятся на телефоне")
+                        }
+                        item {
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Локальный ИИ — Gemma 4 E2B", style = MaterialTheme.typography.titleLarge)
+                                    Text(aiState.status)
+                                    if (aiState.downloading) {
+                                        LinearProgressIndicator(progress = { aiState.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                                        Text("Загружено: ${aiState.progress}% • модель около 2,6 ГБ")
+                                    }
+                                    if (!aiState.ready) {
+                                        Button(onClick = { aiController.downloadAndLoad() }, enabled = !aiState.downloading,
+                                            modifier = Modifier.fillMaxWidth()) {
+                                            Text(if (aiState.downloading) "Загрузка / запуск…" else "Загрузить и запустить ИИ")
+                                        }
+                                        Text("Для первой загрузки нужен интернет и примерно 3–4 ГБ свободного места. После загрузки чат работает без сети. Лучше использовать Wi‑Fi.", style = MaterialTheme.typography.bodySmall)
+                                    } else {
+                                        OutlinedTextField(aiPrompt, { aiPrompt = it }, label = { Text("Спроси ИИ о питании") }, modifier = Modifier.fillMaxWidth())
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Button(onClick = {
+                                                try {
+                                                    val file = File(cacheDir, "food_camera_${System.currentTimeMillis()}.jpg")
+                                                    val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", file)
+                                                    pendingCameraFile = file
+                                                    cameraCapture.launch(uri)
+                                                } catch (e: Exception) {
+                                                    selectedPhotoName = "Не удалось открыть камеру: ${e.localizedMessage ?: "ошибка"}"
+                                                }
+                                            }, enabled = !aiState.busy, modifier = Modifier.weight(1f)) {
+                                                Text("📷 Сфотографировать")
+                                            }
+                                            OutlinedButton(onClick = { photoPicker.launch("image/*") }, enabled = !aiState.busy, modifier = Modifier.weight(1f)) {
+                                                Text("🖼 Галерея")
+                                            }
+                                        }
+                                        Row(modifier = Modifier.fillMaxWidth()) {
+                                            Button(onClick = { aiController.send(aiPrompt); aiPrompt = "" }, enabled = !aiState.busy && aiPrompt.isNotBlank(), modifier = Modifier.weight(1f)) {
+                                                Text(if (aiState.busy) "ИИ отвечает…" else "Отправить текст")
+                                            }
+                                        }
+                                        if (selectedPhotoName.isNotBlank()) Text("Фото: $selectedPhotoName", style = MaterialTheme.typography.bodySmall)
+                                        Text("Фото анализируется локальной моделью на телефоне. Оценка калорий приблизительная; вес порции по одному фото может быть определён неточно.", style = MaterialTheme.typography.bodySmall)
+                                        if (aiState.answer.isNotBlank()) Text(aiState.answer)
+                                    }
+                                    aiState.error?.let { Text("Ошибка: $it", color = MaterialTheme.colorScheme.error) }
+                                }
+                            }
                         }
                         item {
                             Card(Modifier.fillMaxWidth()) {
@@ -164,7 +255,7 @@ class MainActivity : ComponentActivity() {
                                 prefs.edit().putString("last_backup_preview", backup.toString(2)).apply()
                                 message = "Резервная копия подготовлена во внутреннем хранилище приложения. Экспорт файлом добавим следующим этапом."
                             }, modifier = Modifier.fillMaxWidth()) { Text("Подготовить резервную копию") }
-                            Text("Версия 0.2.0. Полностью офлайн. ИИ пока не встроен; это честный дневник с ручным вводом.")
+                            Text("Версия 1.0.2 • дневник хранится на телефоне. Локальная Gemma 4 E2B загружается отдельно и после этого отвечает без интернета. Ответы ИИ о калориях являются оценками.")
                         }
                     }
                 }
