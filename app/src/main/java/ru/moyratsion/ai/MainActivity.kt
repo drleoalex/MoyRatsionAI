@@ -21,6 +21,7 @@ data class FoodEntry(
     val grams: Int, val kcal: Int, val protein: Double, val fat: Double, val carbs: Double
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("moy_ratsion", MODE_PRIVATE) }
 
