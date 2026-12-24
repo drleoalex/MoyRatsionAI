@@ -10,6 +10,8 @@ import com.google.ai.edge.litertlm.EngineConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -118,8 +120,10 @@ class LocalAiController(context: Context) {
                         "попроси уточнить ингредиенты/вес. Не придумывай точные значения. Вопрос пользователя: ${prompt.ifBlank { "Что изображено и сколько здесь калорий?" }}"
                     )
                 )
-                conversation!!.sendMessageAsync(request).collect { chunk ->
-                    _state.value = _state.value.copy(answer = _state.value.answer + chunk.toString())
+                runBlocking {
+                    conversation!!.sendMessageAsync(request).collect { chunk ->
+                        _state.value = _state.value.copy(answer = _state.value.answer + chunk.toString())
+                    }
                 }
             } catch (e: Exception) {
                 _state.value = _state.value.copy(error = e.localizedMessage ?: "Не удалось проанализировать фотографию")
@@ -133,8 +137,10 @@ class LocalAiController(context: Context) {
         executor.execute {
             _state.value = _state.value.copy(busy = true, answer = "", error = null)
             try {
-                conversation!!.sendMessageAsync(prompt).collect { chunk ->
-                    _state.value = _state.value.copy(answer = _state.value.answer + chunk.toString())
+                runBlocking {
+                    conversation!!.sendMessageAsync(prompt).collect { chunk ->
+                        _state.value = _state.value.copy(answer = _state.value.answer + chunk.toString())
+                    }
                 }
             } catch (e: Exception) {
                 _state.value = _state.value.copy(error = e.localizedMessage ?: "Ошибка ответа модели")
