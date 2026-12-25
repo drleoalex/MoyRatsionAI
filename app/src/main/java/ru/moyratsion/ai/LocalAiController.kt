@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 /** Local Gemma 4 E2B runtime. Model weights are downloaded separately and never bundled in the APK. */
 class LocalAiController(context: Context) {
     companion object {
-        const val MODEL_BYTES = 2_588_147_712L
+        const val MODEL_BYTES = 2_481_831_936L
         const val MODEL_URL = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
         const val MODEL_FILE = "gemma-4-E2B-it.litertlm"
     }
@@ -47,7 +47,9 @@ class LocalAiController(context: Context) {
         if (modelFile.exists() && modelFile.length() == MODEL_BYTES) {
             _state.value = _state.value.copy(status = "Модель найдена. Нажми «Запустить ИИ».")
         } else if (modelFile.exists()) {
-            modelFile.delete()
+            _state.value.copy(
+                  status = "Найдена неполная модель. Требуется проверка."
+                 )
         }
     }
 
@@ -80,32 +82,106 @@ class LocalAiController(context: Context) {
         }
     }
 
-    private fun downloadModel() {
-        val part = File(appContext.filesDir, "$MODEL_FILE.part")
+   private fun downloadModel() {
+    val part = File(appContext.filesDir, "$MODEL_FILE.part")
+    val buffer = ByteArray(1024 * 1024)
+    var attempts = 0
+
+    if (part.length() > MODEL_BYTES) {
+        error("Размер временного файла больше ожидаемого. Файл сохранён.")
+    }
+
+    while (part.length() < MODEL_BYTES && attempts < 10) {
+        attempts++
+
+        val offset = part.length()
+
         val connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 30_000; readTimeout = 60_000; instanceFollowRedirects = true
+            connectTimeout = 30000
+            readTimeout = 120000
+            instanceFollowRedirects = true
             setRequestProperty("User-Agent", "MoyRatsionAI/1.0 Android")
+            setRequestProperty("Accept-Encoding", "identity")
+
+            if (offset > 0) {
+                setRequestProperty("Range", "bytes=$offset-")
+            }
         }
+
         try {
             connection.connect()
-            if (connection.responseCode !in 200..299) error("Сервер модели ответил: HTTP ${connection.responseCode}")
-            val length = connection.contentLengthLong.takeIf { it > 0 } ?: MODEL_BYTES
+
+            val code = connection.responseCode
+
+            if (offset > 0 && code != 206) {
+                error("Сервер не разрешил продолжить загрузку. HTTP $code. Данные сохранены.")
+            }
+
+            if (offset == 0L && code != 200) {
+                error("Ошибка загрузки модели. HTTP $code")
+            }
+
+            if (offset > 0) {
+                val range = connection.getHeaderField("Content-Range")
+                if (range == null || !range.startsWith("bytes $offset-")) {
+                    error("Неверный диапазон загрузки: $range")
+                }
+
+                val total = range.substringAfterLast("/")
+                    .toLongOrNull()
+
+                if (total != MODEL_BYTES) {
+                    error("Размер модели на сервере не совпадает: $total")
+                }
+            } else if (connection.contentLengthLong > 0 &&
+                connection.contentLengthLong != MODEL_BYTES) {
+                error("Сервер отдаёт файл другого размера: ${connection.contentLengthLong}")
+            }
+
             connection.inputStream.use { input ->
-                part.outputStream().buffered().use { output ->
-                    val buffer = ByteArray(1024 * 1024)
-                    var total = 0L
+                java.io.FileOutputStream(part, offset > 0).buffered().use { output ->
                     while (true) {
                         val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count); total += count
-                        _state.value = _state.value.copy(progress = ((total * 100 / length).toInt()).coerceIn(0, 99))
+                        if (count == -1) break
+
+                        if (part.length() + count > MODEL_BYTES) {
+                            error("Получено слишком много данных. Файл сохранён.")
+                        }
+
+                        output.write(buffer, 0, count)
+
+                        val progress = (part.length() * 100 / MODEL_BYTES)
+                            .toInt().coerceIn(0, 99)
+
+                        _state.value = _state.value.copy(progress = progress)
                     }
                 }
             }
-            if (part.length() != MODEL_BYTES) error("Размер модели не совпал: получено ${part.length()} байт, ожидалось $MODEL_BYTES. Проверь интернет и повтори загрузку.")
-            if (!part.renameTo(modelFile)) error("Не удалось сохранить файл модели во внутренней памяти телефона")
-        } finally { connection.disconnect() }
+
+        } catch (e: Exception) {
+            if (attempts >= 10) {
+                throw Exception(
+                    "Загрузка прервана. Сохранено ${part.length()} байт. Можно продолжить. Причина: ${e.localizedMessage}"
+                )
+            }
+
+            Thread.sleep(3000L * attempts)
+
+        } finally {
+            connection.disconnect()
+        }
     }
+
+    if (part.length() != MODEL_BYTES) {
+        error("Загрузка не завершена. Получено ${part.length()} из $MODEL_BYTES байт. Файл сохранён.")
+    }
+
+    if (!part.renameTo(modelFile)) {
+        error("Не удалось сохранить модель")
+    }
+
+    _state.value = _state.value.copy(progress = 100)
+}
 
     fun sendImage(imagePath: String, prompt: String) {
         if (!_state.value.ready || _state.value.busy) return
